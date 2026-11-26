@@ -98,7 +98,7 @@ const EXP = ['طيران','فنادق','مواصلات','طعام','تسوق','�
 const SECTIONS = ['تجهيزات السفر','نشتريها قبل السفر','نحتاج نحجزها','التأشيرة والرحلة','عامة'];
 const PEOPLE = ['أروى','فيصل'];
 const $ = s => document.querySelector(s);
-let me = 'أروى';
+let me = null; // صاحب الميزانية المعروضة فقط
 const g = (f, m) => me === 'أروى' ? f : m; // صيغة المؤنث / المذكر
 const blank = () => ({ start:'', places:[], plan:[], expenses:[], notes:[], budgets:{}, log:[] });
 const valid = d => d && ['places','plan','expenses','notes','log'].every(k => Array.isArray(d[k])) && typeof d.budgets === 'object';
@@ -121,9 +121,9 @@ function change(text, fn) {
   if (broken) { notify(storageBlocked() ? 'ما ينفع الحفظ بهذي الطريقة. الملف لازم ينفتح من رابط GitHub Pages.' : 'تعذرت قراءة البيانات المحفوظة، فلن نكتب فوقها.'); return false; }
   const next = JSON.parse(JSON.stringify(data)); fn(next);
   const isPrivate = /ميزانية|مصروف/.test(text);
-  next.log = [{ who: me, text, at: Date.now(), private: isPrivate }, ...next.log].slice(0, 15);
+  next.log = [{ text, at: Date.now(), private: isPrivate }, ...next.log].slice(0, 15);
   try { localStorage.setItem(KEY, JSON.stringify(next)); }
-  catch { notify('⚠️ لم يُحفظ! مساحة المتصفح ممتلئة أو الحفظ ممنوع. ' + g('احذفي بعض الصور، ولا تستخدمي','احذف بعض الصور، ولا تستخدم') + ' التصفح الخاص.'); return false; }
+  catch { notify('⚠️ لم يُحفظ! مساحة المتصفح ممتلئة أو الحفظ ممنوع. ' + 'احذفوا بعض الصور، ولا تستخدموا' + ' التصفح الخاص.'); return false; }
   data = next; render(); return true;
 }
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -153,7 +153,7 @@ function form(title, fields, save, onReady) {
   let busy = false;
   const submit = async () => {
     if (busy) return;
-    if (inputs.title && !inputs.title.value.trim()) { notify(g('اكتبي','اكتب') + ' الاسم أولًا'); inputs.title.focus(); return; }
+    if (inputs.title && !inputs.title.value.trim()) { notify('اكتبوا الاسم أولًا'); inputs.title.focus(); return; }
     const v = Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.type === 'file' ? i.files[0] : i.value.trim()]));
     busy = true;
     try { if (await save(v) !== false) $('#dlg').close(); } catch (err) { notify('تعذر الحفظ: ' + err.message); }
@@ -168,10 +168,10 @@ function form(title, fields, save, onReady) {
 function upsert(key, item, values, label) {
   return change(`${item?.id ? 'عدّل' : 'أضاف'} ${label}`, d => {
     if (item?.id) { const t = d[key].find(x => x.id === item.id); if (t) Object.assign(t, values); else d[key].push({ ...item, ...values }); }
-    else d[key].push({ id: uid(), by: me, ...values });
+    else d[key].push({ id: uid(), ...values });
   });
 }
-const del = (key, x) => ask(`حذف «${x.title}»؟`, 'احذف' + g('ي',''), () => change('حذف ' + (key === 'expenses' ? 'مصروف ' : '') + x.title, d => { d[key] = d[key].filter(i => i.id !== x.id); }));
+const del = (key, x) => ask(`حذف «${x.title}»؟`, 'احذفوا', () => change('حذف ' + (key === 'expenses' ? 'مصروف ' : '') + x.title, d => { d[key] = d[key].filter(i => i.id !== x.id); }));
 const actions = (key, x, edit) => el('div', { className:'row' }, btn('تعديل', edit), btn('حذف', () => del(key, x)));
 
 async function shrink(file) {
@@ -191,29 +191,26 @@ function placeForm(p, extra = {}) {
   });
 }
 
-let placeFilter = '', favOnly = false;
+let favOnly = false;
 function places() {
-  const shown = data.places.filter(p => (!placeFilter || p.by === placeFilter) && (!favOnly || p.favs?.length)).reverse();
+  const shown = data.places.filter(p => !favOnly || p.favs?.length).reverse();
   return [el('div', { className:'row' }, btn('+ مكان', () => placeForm(), { className:'red' }),
-      sel({ '':'الكل', 'أروى':'إضافات أروى', 'فيصل':'إضافات فيصل' }, placeFilter, { onchange: e => { placeFilter = e.target.value; render(); } }),
       btn('♥ المفضلة', () => { favOnly = !favOnly; render(); }, { className: favOnly ? 'on' : '' })),
     !shown.length && el('p', null, 'ما فيه أماكن هنا.'),
     shown.map(p => el('div', { className:'card' }, el('h3', { dir:'auto' }, p.title),
-      el('div', { className:'muted' }, [CATS[p.cat], p.city, p.area, 'إضافة ' + p.by].filter(Boolean).join(' · ')),
+      el('div', { className:'muted' }, [CATS[p.cat], p.city, p.area].filter(Boolean).join(' · ')),
       el('div', { dir:'auto' }, p.desc || ''), el('div', { className:'muted', dir:'auto' }, p.notes || ''),
       p.image?.startsWith('data:image/') && el('img', { src:p.image, className:'photo', alt:p.title }),
       el('div', { className:'row' }, sel(STATUS, p.status, { onchange: e => upsert('places', p, { status:e.target.value }, p.title) }),
-        btn(`${p.favs?.includes(me) ? '♥' : '♡'} ${(p.favs || []).join('، ')}`, () => {
-          const me = me; upsert('places', p, { favs: p.favs?.includes(me) ? p.favs.filter(x => x !== me) : [...(p.favs || []), me] }, p.title);
-        }),
+        btn(p.favs?.length ? '♥ مفضلة' : '♡', () => upsert('places', p, { favs: p.favs?.length ? [] : ['♥'] }, p.title)),
         safeLink('📍 فتح في Google Maps', p.url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.title, p.city, 'Japan'].filter(Boolean).join(' '))}`)),
       actions('places', p, () => placeForm(p))))];
 }
 
 const isSheetLink = u => /^https:\/\/docs\.google\.com\/spreadsheets\//i.test(u);
 function sheetForm() {
-  form('رابط جدول Google Sheets', [['link', g('ألصقي','ألصق') + ' رابط الجدول', data.sheetLink || '', 'url']], v => {
-    if (v.link && !isSheetLink(v.link)) { notify('هذا مو رابط Google Sheets. ' + g('انسخي','انسخ') + ' رابط الجدول نفسه.'); return false; }
+  form('رابط جدول Google Sheets', [['link', 'ألصقوا' + ' رابط الجدول', data.sheetLink || '', 'url']], v => {
+    if (v.link && !isSheetLink(v.link)) { notify('هذا مو رابط Google Sheets. ' + 'انسخوا' + ' رابط الجدول نفسه.'); return false; }
     return change('عدّل رابط جدول Google', d => { d.sheetLink = v.link; });
   });
 }
@@ -240,7 +237,7 @@ function plan() {
   const list = el('div', null, dayList(day).map(x => {
     const p = data.places.find(p => p.id === x.place);
     return el('div', { className:'card item', 'data-id':x.id }, el('div', { className:'row' }, el('span', { className:'handle' }, '⠿'), el('h3', { dir:'auto' }, x.title)),
-      el('div', { className:'muted' }, [x.time, x.mins && x.mins + ' دقيقة', p && '📍 ' + p.title, x.by].filter(Boolean).join(' · ')), el('div', null, x.notes || ''),
+      el('div', { className:'muted' }, [x.time, x.mins && x.mins + ' دقيقة', p && '📍 ' + p.title].filter(Boolean).join(' · ')), el('div', null, x.notes || ''),
       el('div', { className:'row' }, sel(Object.fromEntries([1,2,3,4,5,6,7,8].map(n => [n, 'اليوم ' + n])), x.day, { onchange: e => upsert('plan', x, { day:Number(e.target.value) }, x.title) }),
         btn('تعديل', () => planForm(x)), btn('حذف', () => del('plan', x))));
   }));
@@ -275,9 +272,12 @@ function converter() {
 }
 const myExpenses = () => data.expenses.filter(e => e.owner === me);
 const myBudget = () => data.budgets[me] || 0;
+function setOwner(name) { me = name; try { localStorage.setItem(KEY + '-who', name || ''); } catch {} render(); }
 function budget() {
+  if (!me) return [el('div', { className:'card' }, el('h3', null, '🔒 ميزانية مين؟'), el('div', { className:'row' }, PEOPLE.map(n => btn(n, () => setOwner(n), { className:'red' }))))];
   const mine = myExpenses(), spent = total(mine), b = myBudget();
-  return [el('div', { className:'card' }, el('div', { className:'muted' }, `ميزانيتي ${fmt(b)} ر.س · صرفت ${fmt(spent)} ر.س (${fmt(total(mine,'jpy'))} ¥)`), el('div', { className:'big' }, `الباقي ${fmt(b - spent)} ر.س`), bar(spent, b),
+  return [el('div', { className:'row' }, el('b', null, '🔒 ميزانية ' + me), btn('خروج من الميزانية', () => setOwner(null))),
+    el('div', { className:'card' }, el('div', { className:'muted' }, `ميزانيتي ${fmt(b)} ر.س · صرفت ${fmt(spent)} ر.س (${fmt(total(mine,'jpy'))} ¥)`), el('div', { className:'big' }, `الباقي ${fmt(b - spent)} ر.س`), bar(spent, b),
       el('div', { className:'row' }, btn('تعديل ميزانيتي', () => form('ميزانيتي', [['amount','بالريال',b || '','number']], v => { const n = num(v.amount); if (isNaN(n)) { notify('رقم غير صحيح'); return false; } return change('عدّل ميزانية ' + me, d => { d.budgets[me] = n; }); })))),
     converter(),
     mine.length > 0 && el('div', { className:'card' }, el('h3', null, 'حسب التصنيف'), EXP.map(c => { const s = total(mine.filter(e => e.cat === c)); return s > 0 && el('div', null, `${c}: ${fmt(s)} ر.س`, bar(s, spent)); })),
@@ -294,23 +294,22 @@ function notes() {
     el('div', { className:'row' }, btn('+ إضافة', () => noteForm(), { className:'red' })),
     data.notes.filter(n => n.section === section).map(n => el('div', { className:'card' + (n.done ? ' done' : '') },
       el('div', { className:'row' }, el('input', { type:'checkbox', checked:!!n.done, onchange: e => upsert('notes', n, { done:e.target.checked }, n.title) }), el('h3', { dir:'auto' }, n.title)),
-      el('div', { style:'white-space:pre-wrap' }, n.body || ''), el('div', { className:'muted' }, 'إضافة ' + n.by), actions('notes', n, () => noteForm(n))))];
+      el('div', { style:'white-space:pre-wrap' }, n.body || ''), actions('notes', n, () => noteForm(n))))];
 }
 
 function backup() {
   const a = el('a', { href: URL.createObjectURL(new Blob([broken ? localStorage.getItem(KEY) : JSON.stringify(data)], { type:'application/json' })), download:`japan-trip-backup-${new Date().toISOString().slice(0,10)}.json` });
   document.body.append(a); a.click(); a.remove();
 }
-// لا نعرض تعديلات ميزانية الطرف الآخر ومصروفاته
-const visibleLog = () => data.log.filter(l => l.who === me || !(l.private || /ميزانية|مصروف/.test(l.text) || data.expenses.some(e => e.owner !== me && l.text.includes(e.title))));
-const verb = l => l.who === 'أروى' ? l.text.replace(/^(\S+)/, '$1ت') : l.text;
+// تعديلات الميزانية لا تظهر في الصفحة العامة
+const visibleLog = () => data.log.filter(l => !(l.private || /ميزانية|مصروف/.test(l.text)));
 const isMapsLink = u => /^https:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps|(www\.)?google\.[a-z.]+\/maps|maps\.google\.[a-z.]+)/i.test(u);
 // قوائم خرائط يسميها المستخدم؛ الرابط القديم الوحيد ينتقل تلقائيًا كأول قائمة
 const mapLists = d => d.mapLists || (d.mapLink ? [{ id:'main', title:'خريطتنا', link:d.mapLink }] : []);
 const changeLists = (text, fn) => change(text, d => { d.mapLists = fn(mapLists(d)); delete d.mapLink; });
 function mapListForm(x) {
-  form(x ? 'تعديل القائمة' : 'قائمة جديدة', [['title','اسم القائمة (مثل: مطاعم حلال)', x?.title], ['link','رابط القائمة من Google Maps (تقدر تضيفه بعدين)'.replace('تقدر تضيفه', g('تقدرين تضيفينه','تقدر تضيفه')), x?.link || '', 'url']], v => {
-    if (v.link && !isMapsLink(v.link)) { notify('هذا مو رابط Google Maps. ' + g('انسخي','انسخ') + ' رابط المشاركة من القائمة.'); return false; }
+  form(x ? 'تعديل القائمة' : 'قائمة جديدة', [['title','اسم القائمة (مثل: مطاعم حلال)', x?.title], ['link','رابط القائمة من Google Maps (تقدر تضيفه بعدين)'.replace('تقدر تضيفه', 'تقدرون تضيفونه'), x?.link || '', 'url']], v => {
+    if (v.link && !isMapsLink(v.link)) { notify('هذا مو رابط Google Maps. ' + 'انسخوا' + ' رابط المشاركة من القائمة.'); return false; }
     return changeLists(`${x ? 'عدّل' : 'أضاف'} قائمة ${v.title}`, all => x ? all.map(l => l.id === x.id ? { ...l, ...v } : l) : [...all, { id:uid(), ...v }]);
   });
 }
@@ -322,45 +321,38 @@ function mapCard() {
       el('div', { className:'row' },
         isMapsLink(l.link || '') ? el('a', { className:'mapbtn', href:l.link, target:'_blank', rel:'noopener' }, 'فتح') : btn('إضافة الرابط', () => mapListForm(l)),
         btn('تعديل', () => mapListForm(l)),
-        btn('حذف', () => ask(`حذف قائمة «${l.title}» من الموقع؟ قائمتها في Google Maps تبقى.`, 'احذف' + g('ي',''), () => changeLists('حذف قائمة ' + l.title, a => a.filter(i => i.id !== l.id))))))));
+        btn('حذف', () => ask(`حذف قائمة «${l.title}» من الموقع؟ قائمتها في Google Maps تبقى.`, 'احذفوا', () => changeLists('حذف قائمة ' + l.title, a => a.filter(i => i.id !== l.id))))))));
 }
 function home() {
   const now = new Date(), left = data.start ? Math.round((Date.parse(data.start) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5) : null;
   return [el('div', { className:'card' }, el('div', null, 'رحلة اليابان · خريف 2027 · 8 أيام'),
-      el('div', { className:'big' }, left === null ? g('حددي','حدد') + ' موعد السفر' : left > 0 ? `باقي ${left} يوم ✈️` : left > -8 ? `اليوم ${1 - left} من الرحلة` : 'انتهت الرحلة'),
+      el('div', { className:'big' }, left === null ? 'حددوا' + ' موعد السفر' : left > 0 ? `باقي ${left} يوم ✈️` : left > -8 ? `اليوم ${1 - left} من الرحلة` : 'انتهت الرحلة'),
       el('input', { type:'date', value:data.start, 'aria-label':'تاريخ السفر', onchange: e => change('عدّل موعد السفر', d => { d.start = e.target.value; }) })),
-    el('div', { className:'card' }, `📍 ${data.places.length} مكان محفوظ`, el('br'), `💴 الباقي من ميزانيتي ${fmt(myBudget() - total(myExpenses()))} ر.س`),
+    el('div', { className:'card' }, `📍 ${data.places.length} مكان محفوظ`),
     el('div', { className:'card' }, el('h3', null, 'الأيام'), [1,2,3,4,5,6,7,8].map(n => el('div', null, `يوم ${n}: ${dayList(n).map(x => x.title).join('، ') || '—'}`))),
-    el('details', { className:'card' }, el('summary', null, 'آخر التعديلات'), visibleLog().map(l => el('div', { className:'muted' }, `${l.who} ${verb(l)}`))),
-    el('div', { className:'card' }, el('h3', null, '💾 نسخة احتياطية'), el('p', { className:'muted' }, g('شغلك محفوظ في هذا المتصفح فقط. نزّلي نسخة بين فترة وفترة، وتقدرين ترجعينها هنا.','شغلك محفوظ في هذا المتصفح فقط. نزّل نسخة بين فترة وفترة، وتقدر ترجعها هنا.') + ' النسخة فيها كل بيانات هذا الجهاز، والاسترجاع يستبدل اللي فيه.'),
+    el('details', { className:'card' }, el('summary', null, 'آخر التعديلات'), visibleLog().map(l => el('div', { className:'muted' }, l.text))),
+    el('div', { className:'card' }, el('h3', null, '💾 نسخة احتياطية'), el('p', { className:'muted' }, 'الشغل محفوظ في هذا المتصفح فقط. نزّلوا نسخة بين فترة وفترة، وتقدرون ترجعونها هنا.' + ' النسخة فيها كل بيانات هذا الجهاز، والاسترجاع يستبدل اللي فيه.'),
       el('div', { className:'row' }, btn('تنزيل نسخة', backup, { className:'red' })),
       el('label', null, 'استرجاع نسخة', el('input', { type:'file', accept:'.json', onchange: async e => {
         try { const d = JSON.parse(await e.target.files[0].text()); if (!valid(d)) throw 0;
-          ask('بتنستبدل كل البيانات الحالية بالنسخة. ' + g('متأكدة؟','متأكد؟'), 'استبدال', () => {
+          ask('بتنستبدل كل البيانات الحالية بالنسخة. ' + 'متأكدين؟', 'استبدال', () => {
             try { localStorage.setItem(KEY, JSON.stringify(d)); read(); render(); notify('تم الاسترجاع'); } catch { notify('تعذر الاسترجاع، وبياناتك ما تغيرت.'); }
           });
         } catch { notify('ما قدرنا نسترجع الملف، وبياناتك الحالية ما تغيرت.'); }
         e.target.value = '';
-      } }))),
-    el('p', { className:'muted' }, g('تستخدمين','تستخدم') + ' التطبيق باسم ' + me + ' ', btn('تغيير المستخدم', chooseUser))];
+      } })))];
 }
 
 const TABS = { home:['الرئيسية',home], places:['الأماكن المميزة',places], maps:['الخرائط',() => [mapCard()]], plan:['الجدول',plan], budget:['الميزانية',budget], notes:['ملاحظات',notes] };
 let tab = 'home';
 function render() {
   $('nav').replaceChildren(...Object.entries(TABS).map(([k, [t]]) => btn(t, () => { tab = k; render(); scrollTo(0, 0); }, { className: k === tab ? 'on' : '' })));
-  $('#view').replaceChildren(...[broken && el('div', { className:'card' }, storageBlocked() ? '⚠️ هذي الطريقة في فتح الملف ما تسمح بالحفظ. لا تشتغلين عليه هنا، افتحيه من رابط GitHub Pages.' : ['⚠️ تعذرت قراءة البيانات المحفوظة. ما راح نكتب فوقها.', btn('تنزيل البيانات كما هي', backup)]), TABS[tab][1]()].flat(Infinity).filter(Boolean));
-}
-function setUser(name) { me = name; try { localStorage.setItem(KEY + '-who', name); } catch {} placeFilter = ''; favOnly = false; render(); }
-function chooseUser() {
-  const box = $('#ask');
-  box.replaceChildren(el('h2', null, 'مين يستخدم التطبيق؟'), el('div', { className:'row' }, PEOPLE.map(n => btn(n, () => { box.close(); setUser(n); }, { className:'red' }))));
-  box.oncancel = e => e.preventDefault(); box.showModal();
+  $('#view').replaceChildren(...[broken && el('div', { className:'card' }, storageBlocked() ? '⚠️ هذي الطريقة في فتح الملف ما تسمح بالحفظ. لا تشتغلون عليه هنا، افتحوه من رابط GitHub Pages.' : ['⚠️ تعذرت قراءة البيانات المحفوظة. ما راح نكتب فوقها.', btn('تنزيل البيانات كما هي', backup)]), TABS[tab][1]()].flat(Infinity).filter(Boolean));
 }
 addEventListener('storage', e => { if (e.key === KEY) { read(); render(); } });
 read();
-let saved; try { saved = localStorage.getItem(KEY + '-who'); } catch {}
-if (PEOPLE.includes(saved)) setUser(saved); else { render(); chooseUser(); }
+try { const saved = localStorage.getItem(KEY + '-who'); if (PEOPLE.includes(saved)) me = saved; } catch {}
+render();
 </script>
 </body>
 </html>
