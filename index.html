@@ -90,121 +90,6 @@ nav{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}nav button{flex:1
 })();
 </script>
 <script>
-const { parseFile } = (() => {
-// قراءة ملفات Google Takeout / My Maps داخل المتصفح. لا يُرسل الملف نفسه لأي خادم.
-const clean = v => (typeof v === 'string' ? v.trim() : '');
-const safeUrl = u => (/^https?:\/\//i.test(clean(u)) ? clean(u) : null);
-
-function coords(lat, lng) {
-  if (lat === null || lng === null || lat === '' || lng === '') return { lat: null, lng: null };
-  lat = Number(lat); lng = Number(lng);
-  const ok = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
-    && !(lat === 0 && lng === 0); // Google تكتب 0,0 عندما لا تعرف الموقع
-  return ok ? { lat, lng } : { lat: null, lng: null };
-}
-
-// بعض الروابط تحتوي الإحداثيات صراحة؛ لا نخمّن غير ذلك
-function coordsFromUrl(url) {
-  const m = /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/.exec(url || '')
-    || /\/maps\/search\/(-?\d+\.\d+),\s*\+?(-?\d+\.\d+)/.exec(url || '')
-    || /[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)(?:&|$)/.exec(url || '');
-  return m ? coords(m[1], m[2]) : coords(null, null);
-}
-
-function item({ name, url, address, note, lat, lng, list }) {
-  const maps_url = safeUrl(url);
-  let c = coords(lat ?? null, lng ?? null);
-  if (c.lat === null) c = coordsFromUrl(maps_url);
-  name = clean(name) || clean(address);
-  if (!name) return null;
-  const import_key = maps_url ? 'url:' + maps_url : `name:${name.toLowerCase()}|${c.lat}|${c.lng}`;
-  return { name, maps_url, description: clean(address), notes: clean(note), ...c, import_key, list: clean(list) };
-}
-
-function parseGeoJson(text, list) {
-  const data = JSON.parse(text);
-  if (!Array.isArray(data.features)) throw new Error('ملف JSON ليس بصيغة الأماكن المحفوظة (features غير موجودة)');
-  return data.features.map(f => {
-    const p = f.properties || f;
-    const l = (Array.isArray(p.location) ? p.location[0] : p.location) || p.Location || {};
-    const xy = f.geometry?.coordinates || [];       // GeoJSON: [lng, lat]
-    return item({
-      name: l.name || l['Business Name'] || p.Title || p.name,
-      url: p.google_maps_url || p['Google Maps URL'],
-      address: l.address || l.Address, note: p.Comment || p.note,
-      lat: xy[1], lng: xy[0], list,
-    });
-  });
-}
-
-function csvRows(text) {
-  const rows = []; let row = [], cell = '', quoted = false;
-  text = text.replace(/^﻿/, '');
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
-      else if (ch === '"') quoted = false;
-      else cell += ch;
-    } else if (ch === '"' && cell === '') quoted = true;
-    else if (ch === ',') { row.push(cell); cell = ''; }
-    else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && text[i + 1] === '\n') i++;
-      row.push(cell); rows.push(row); row = []; cell = '';
-    } else cell += ch;
-  }
-  if (quoted) throw new Error('ملف CSV غير مكتمل (علامة تنصيص غير مغلقة)');
-  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
-  return rows;
-}
-
-function parseCsv(text, list) {
-  const rows = csvRows(text);
-  const norm = s => s.trim().toLowerCase();
-  // قد يسبق العناوينَ سطرُ وصف القائمة وسطر فارغ
-  const h = rows.findIndex(r => {
-    const n = r.map(norm);
-    return n.includes('title') && (n.includes('url') || n.includes('item_content_url'));
-  });
-  if (h < 0) throw new Error('لم أجد أعمدة Title و URL في ملف CSV');
-  const head = rows[h].map(norm);
-  const get = (r, ...names) => { for (const n of names) { const i = head.indexOf(n); if (i >= 0 && r[i]) return r[i]; } return ''; };
-  return rows.slice(h + 1).map(r => item({
-    name: get(r, 'title'), url: get(r, 'url', 'item_content_url'),
-    note: [get(r, 'note'), get(r, 'comment')].filter(Boolean).join('\n'), list,
-  }));
-}
-
-const xmlText = s => s.replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/, '$1')
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').trim();
-
-function parseKml(text, list) {
-  const tag = (s, t) => { const m = new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`).exec(s); return m ? xmlText(m[1]) : ''; };
-  return [...text.matchAll(/<Placemark\b[^>]*>([\s\S]*?)<\/Placemark>/g)].map(([, p]) => {
-    const point = tag(p, 'Point'); // نتجاهل الخطوط والمضلعات
-    if (!point && /<(LineString|Polygon)\b/.test(p)) return null;
-    const [lng, lat] = tag(point, 'coordinates').split(',');
-    return item({ name: tag(p, 'name'), note: tag(p, 'description').replace(/<[^>]+>/g, ' '), address: tag(p, 'address'), lat, lng, list });
-  });
-}
-
-function parseFile(filename, text) {
-  const list = filename.replace(/\.[^.]+$/, '');
-  const ext = filename.split('.').pop().toLowerCase();
-  const parser = { json: parseGeoJson, geojson: parseGeoJson, csv: parseCsv, kml: parseKml }[ext];
-  if (!parser) throw new Error('الصيغ المدعومة: JSON و CSV و KML. فك ضغط ملف ZIP أولًا (وملف KMZ غير مدعوم).');
-  const all = parser(text, list);
-  const seen = new Set(), items = [];
-  let skipped = 0;
-  for (const it of all) {
-    if (!it || seen.has(it.import_key)) { skipped++; continue; }
-    seen.add(it.import_key); items.push(it);
-  }
-  return { items, skipped, withoutCoords: items.filter(i => i.lat === null).length };
-}
-
-return { parseFile };
-})();
 const KEY = 'japan-trip-2027';
 const CATS = { sight:'سياحي', restaurant:'مطعم', cafe:'كافيه', shop:'متجر', museum:'متحف', other:'أخرى' };
 const COLORS = { sight:'#8c1c24', restaurant:'#d1771a', cafe:'#7a5230', shop:'#7b3fa0', museum:'#1d5f8a', other:'#555' };
@@ -322,28 +207,22 @@ function places() {
           const me = me; upsert('places', p, { favs: p.favs?.includes(me) ? p.favs.filter(x => x !== me) : [...(p.favs || []), me] }, p.title);
         }),
         safeLink('📍 فتح في Google Maps', p.url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.title, p.city, 'Japan'].filter(Boolean).join(' '))}`)),
-      actions('places', p, () => placeForm(p)))), importer];
+      actions('places', p, () => placeForm(p))))];
 }
 
-const importPreview = el('div');
-const importer = el('details', { className:'card' }, el('summary', null, 'استيراد من ملف Google (اختياري)'),
-  el('p', { className:'muted' }, 'ملف CSV أو JSON من Google Takeout، أو KML من My Maps.'),
-  el('input', { type:'file', accept:'.csv,.json,.geojson,.kml', onchange: async e => {
-    const input = e.target, f = input.files[0]; importPreview.replaceChildren(); if (!f) return;
-    try {
-      const { items } = parseFile(f.name, await f.text());
-      const boxes = items.map(it => [el('input', { type:'checkbox' }), it]);
-      importPreview.append(el('p', null, `وجدنا ${items.length} مكانًا`), btn('تحديد الكل', () => boxes.forEach(b => b[0].checked = true)),
-        ...boxes.map(([box, it]) => el('label', null, box, ' ' + it.name)),
-        btn('استيراد المحدد', () => {
-          const have = new Set(data.places.map(p => p.importKey));
-          const add = boxes.filter(([b, it]) => b.checked && !have.has(it.import_key)).map(([, it]) => ({ id:uid(), by:me, title:it.name, url:it.maps_url || '', desc:it.description, notes:it.notes, lat:it.lat, lng:it.lng, cat:'other', status:'undecided', favs:[], importKey:it.import_key }));
-          if (!add.length) return notify('ما فيه أماكن جديدة محددة.');
-          if (change(`استورد ${add.length} مكانًا`, d => d.places.push(...add))) { importPreview.replaceChildren(); input.value = ''; }
-        }, { className:'red' }));
-    } catch (err) { notify(err.message); }
-  } }), importPreview);
-
+const isSheetLink = u => /^https:\/\/docs\.google\.com\/spreadsheets\//i.test(u);
+function sheetForm() {
+  form('رابط جدول Google Sheets', [['link', g('ألصقي','ألصق') + ' رابط الجدول', data.sheetLink || '', 'url']], v => {
+    if (v.link && !isSheetLink(v.link)) { notify('هذا مو رابط Google Sheets. ' + g('انسخي','انسخ') + ' رابط الجدول نفسه.'); return false; }
+    return change('عدّل رابط جدول Google', d => { d.sheetLink = v.link; });
+  });
+}
+function sheetCard() {
+  return el('div', { className:'card' }, el('h3', null, '📊 جدولنا في Google Sheets'),
+    el('div', { className:'row' }, isSheetLink(data.sheetLink || '')
+      ? [el('a', { className:'mapbtn', href:data.sheetLink, target:'_blank', rel:'noopener' }, 'فتح الجدول'), btn('تغيير الرابط', sheetForm)]
+      : btn('إضافة رابط الجدول', sheetForm, { className:'red' })));
+}
 let day = 1;
 const dayList = n => data.plan.filter(x => x.day === n);
 const byTime = (a, b) => (a.time || '99').localeCompare(b.time || '99');
@@ -366,7 +245,7 @@ function plan() {
         btn('تعديل', () => planForm(x)), btn('حذف', () => del('plan', x))));
   }));
   sortable?.destroy(); sortable = window.Sortable ? Sortable.create(list, { handle:'.handle', animation:150, onEnd: () => setOrder([...list.children].map(c => c.dataset.id)) }) : null;
-  return [el('div', { className:'row' }, [1,2,3,4,5,6,7,8].map(n => btn('يوم ' + n, () => { day = n; render(); }, { className: n === day ? 'red' : '' }))),
+  return [sheetCard(), el('div', { className:'row' }, [1,2,3,4,5,6,7,8].map(n => btn('يوم ' + n, () => { day = n; render(); }, { className: n === day ? 'red' : '' }))),
     el('div', { className:'row' }, btn('+ نشاط', () => planForm(), { className:'red' }), btn('رتّب بالوقت', () => setOrder(dayList(day).sort(byTime).map(i => i.id)))),
     list, !dayList(day).length && el('p', null, 'اليوم فاضي.')];
 }
@@ -466,7 +345,7 @@ function home() {
     el('p', { className:'muted' }, g('تستخدمين','تستخدم') + ' التطبيق باسم ' + me + ' ', btn('تغيير المستخدم', chooseUser))];
 }
 
-const TABS = { home:['الرئيسية',home], places:['الأماكن',places], maps:['الخرائط',() => [mapCard()]], plan:['الجدول',plan], budget:['الميزانية',budget], notes:['ملاحظات',notes] };
+const TABS = { home:['الرئيسية',home], places:['الأماكن المميزة',places], maps:['الخرائط',() => [mapCard()]], plan:['الجدول',plan], budget:['الميزانية',budget], notes:['ملاحظات',notes] };
 let tab = 'home';
 function render() {
   $('nav').replaceChildren(...Object.entries(TABS).map(([k, [t]]) => btn(t, () => { tab = k; render(); scrollTo(0, 0); }, { className: k === tab ? 'on' : '' })));
