@@ -313,10 +313,23 @@ function mapListForm(x) {
     return changeLists(`${x ? 'عدّل' : 'أضاف'} قائمة ${v.title}`, all => x ? all.map(l => l.id === x.id ? { ...l, ...v } : l) : [...all, { id:uid(), ...v }]);
   });
 }
+// قوائم ثابتة تظهر لكل من يفتح الموقع؛ لإضافة قائمة للجميع أضف سطرًا هنا
+const FIXED_LISTS = [
+  { title:'Japan', link:'https://maps.app.goo.gl/RjopoAggcwLGsrpU9?g_st=i' },
+  { title:'فنادق طوكيو 🇯🇵', link:'https://maps.app.goo.gl/L4QYnJZLCCqUmr7o7?g_st=i' },
+  { title:'مطاعم حلال 🇯🇵', link:'https://maps.app.goo.gl/xxRqWgQRUgweJYAP6?g_st=i' },
+  { title:'تسوق 🇯🇵', link:'https://maps.app.goo.gl/ke5aHSXnXfDHP5xy8?g_st=i' },
+  { title:'كاميرات', link:'https://maps.app.goo.gl/NR4YWEWHxvuutikD6?g_st=i' },
+  { title:'FUJI', link:'https://maps.app.goo.gl/JX6Ao4SmY9Vg6eWz7?g_st=i' },
+];
+const linkKey = u => (u || '').split('?')[0];
 function mapCard() {
-  const all = mapLists(data);
+  // ما نكرر قائمة سبق وأضيفت على الجهاز بنفس الرابط
+  const all = mapLists(data).filter(l => !FIXED_LISTS.some(f => linkKey(f.link) === linkKey(l.link)));
   return el('div', { className:'card' }, el('h3', null, '🗺️ خريطتنا في Google Maps'),
     el('div', { className:'row' }, btn('+ قائمة جديدة', () => mapListForm(), { className:'red' })),
+    FIXED_LISTS.map(l => el('div', { className:'maplist' }, el('b', { dir:'auto' }, l.title),
+      el('div', { className:'row' }, el('a', { className:'mapbtn', href:l.link, target:'_blank', rel:'noopener' }, 'فتح')))),
     all.map(l => el('div', { className:'maplist' }, el('b', { dir:'auto' }, l.title),
       el('div', { className:'row' },
         isMapsLink(l.link || '') ? el('a', { className:'mapbtn', href:l.link, target:'_blank', rel:'noopener' }, 'فتح') : btn('إضافة الرابط', () => mapListForm(l)),
