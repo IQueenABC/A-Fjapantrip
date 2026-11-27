@@ -124,7 +124,7 @@ function change(text, fn) {
   next.log = [{ text, at: Date.now(), private: isPrivate }, ...next.log].slice(0, 15);
   try { localStorage.setItem(KEY, JSON.stringify(next)); }
   catch { notify('⚠️ لم يُحفظ! مساحة المتصفح ممتلئة أو الحفظ ممنوع. ' + 'احذفوا بعض الصور، ولا تستخدموا' + ' التصفح الخاص.'); return false; }
-  data = next; render(); return true;
+  data = next; render(); scheduleSync(); return true;
 }
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 function el(tag, props, ...kids) {
@@ -338,22 +338,153 @@ function mapCard() {
 }
 function home() {
   const now = new Date(), left = data.start ? Math.round((Date.parse(data.start) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5) : null;
-  return [el('div', { className:'card' }, el('div', null, 'رحلة اليابان · خريف 2027 · 8 أيام'),
+  return [syncCard(), el('div', { className:'card' }, el('div', null, 'رحلة اليابان · خريف 2027 · 8 أيام'),
       el('div', { className:'big' }, left === null ? 'حددوا' + ' موعد السفر' : left > 0 ? `باقي ${left} يوم ✈️` : left > -8 ? `اليوم ${1 - left} من الرحلة` : 'انتهت الرحلة'),
       el('input', { type:'date', value:data.start, 'aria-label':'تاريخ السفر', onchange: e => change('عدّل موعد السفر', d => { d.start = e.target.value; }) })),
     el('div', { className:'card' }, `📍 ${data.places.length} مكان محفوظ`),
     el('div', { className:'card' }, el('h3', null, 'الأيام'), [1,2,3,4,5,6,7,8].map(n => el('div', null, `يوم ${n}: ${dayList(n).map(x => x.title).join('، ') || '—'}`))),
     el('details', { className:'card' }, el('summary', null, 'آخر التعديلات'), visibleLog().map(l => el('div', { className:'muted' }, l.text))),
-    el('div', { className:'card' }, el('h3', null, '💾 نسخة احتياطية'), el('p', { className:'muted' }, 'الشغل محفوظ في هذا المتصفح فقط. نزّلوا نسخة بين فترة وفترة، وتقدرون ترجعونها هنا.' + ' النسخة فيها كل بيانات هذا الجهاز، والاسترجاع يستبدل اللي فيه.'),
+    el('div', { className:'card' }, el('h3', null, '💾 نسخة احتياطية'), el('p', { className:'muted' }, (link.code ? 'الميزانية محفوظة في هذا المتصفح فقط. ' : 'الشغل محفوظ في هذا المتصفح فقط. ') + 'نزّلوا نسخة بين فترة وفترة، وتقدرون ترجعونها هنا.' + ' النسخة فيها كل بيانات هذا الجهاز، والاسترجاع يستبدل اللي فيه.'),
       el('div', { className:'row' }, btn('تنزيل نسخة', backup, { className:'red' })),
       el('label', null, 'استرجاع نسخة', el('input', { type:'file', accept:'.json', onchange: async e => {
         try { const d = JSON.parse(await e.target.files[0].text()); if (!valid(d)) throw 0;
-          ask('بتنستبدل كل البيانات الحالية بالنسخة. ' + 'متأكدين؟', 'استبدال', () => {
-            try { localStorage.setItem(KEY, JSON.stringify(d)); read(); render(); notify('تم الاسترجاع'); } catch { notify('تعذر الاسترجاع، وبياناتك ما تغيرت.'); }
+          ask(link.code ? 'بيرجع اللي في النسخة، والمشترك الأحدث ما ينمسح. متأكدين؟' : 'بتنستبدل كل البيانات الحالية بالنسخة. متأكدين؟', 'استبدال', () => {
+            try { localStorage.setItem(KEY, JSON.stringify(d)); read(); if (link.code) { link.base = null; link.version = -1; saveLink(); scheduleSync(); } render(); notify('تم الاسترجاع'); } catch { notify('تعذر الاسترجاع، وبياناتك ما تغيرت.'); }
           });
         } catch { notify('ما قدرنا نسترجع الملف، وبياناتك الحالية ما تغيرت.'); }
         e.target.value = '';
       } })))];
+}
+
+// ===== المشاركة عبر Supabase: كل شي مشترك ما عدا الميزانية (تبقى على الجهاز) =====
+// الرابط والمفتاح العام (publishable / anon) فقط. ممنوع وضع المفتاح السري هنا
+const SUPA_URL = 'https://yfuftojgcfoudbjwmuil.supabase.co';
+const SUPA_KEY = 'sb_publishable_blB_kst-3UvhbRmo_sxs7g_mxKgiVNB';
+const SYNC_KEY = KEY + '-sync';
+const syncOn = () => !!(SUPA_URL && SUPA_KEY);
+const LISTS = ['places','plan','notes','mapLists'], VALUES = ['start','sheetLink'];
+let link = { code:'', version:-1, base:null }, syncState = '', syncedAt = '', syncing = false, again = false, syncTimer, renderLater = false;
+try { link = { ...link, ...JSON.parse(localStorage.getItem(SYNC_KEY) || '{}') }; } catch {}
+const saveLink = () => localStorage.setItem(SYNC_KEY, JSON.stringify(link));
+// مقارنة لا تتأثر بترتيب الحقول (قاعدة البيانات تعيد ترتيبها)
+const stable = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(i => [i, x[i]])) : x);
+const same = (a, b) => stable(a) === stable(b);
+const publicLog = log => log.filter(l => !(l.private || /ميزانية|مصروف/.test(l.text))).map(l => ({ text:l.text, at:l.at }));
+// هذا كل ما يخرج من الجهاز
+const sharedPart = d => ({ places:d.places, plan:d.plan, notes:d.notes, mapLists:mapLists(d), start:d.start || '', sheetLink:d.sheetLink || '', log:publicLog(d.log) });
+const fullShared = x => ({ places:[], plan:[], notes:[], mapLists:[], start:'', sheetLink:'', log:[], ...x });
+
+// دمج ثلاثي: آخر نسخة متزامنة + هذا الجهاز + السيرفر
+function mergeList(base, mine, theirs) {
+  const map = l => new Map((l || []).map(x => [x.id, x]));
+  const B = map(base), M = map(mine), T = map(theirs), out = new Map();
+  for (const id of new Set([...T.keys(), ...M.keys()])) {
+    const b = B.get(id), m = M.get(id), t = T.get(id);
+    if (!base) out.set(id, t || m);                                   // أول ربط: نجمع الاثنين
+    else if (!b) out.set(id, m || t);                                 // عنصر جديد
+    else if (!m) { if (!same(t, b) && same(m, b)) out.set(id, t); }   // حذفته هنا
+    else if (!t) { if (!same(m, b)) out.set(id, m); }                 // انحذف عند الطرف الثاني
+    else {
+      const item = {};
+      for (const f of new Set([...Object.keys(t), ...Object.keys(m)])) { const v = same(m[f], b[f]) ? t[f] : m[f]; if (v !== undefined) item[f] = v; }
+      out.set(id, item);
+    }
+  }
+  // الترتيب: ترتيبي إذا أعدت الترتيب، وإلا ترتيب السيرفر
+  const order = (l, keep) => (l || []).map(x => x.id).filter(id => keep.has(id));
+  const iMoved = base && !same(order(mine, B), order(base, M));
+  const first = iMoved ? mine : theirs, second = iMoved ? theirs : mine;
+  return [...new Set([...(first || []), ...(second || [])].map(x => x.id))].filter(id => out.has(id)).map(id => out.get(id));
+}
+function merge(base, mine, theirs) {
+  const out = {};
+  for (const k of LISTS) out[k] = mergeList(base && base[k], mine[k], theirs[k]);
+  for (const k of VALUES) out[k] = base ? (same(mine[k], base[k]) ? theirs[k] : mine[k]) : (theirs[k] || mine[k]);
+  out.log = [...new Map([...mine.log, ...theirs.log].map(l => [l.at + l.text, { text:l.text, at:l.at }])).values()].sort((a, b) => b.at - a.at).slice(0, 15);
+  return out;
+}
+const pictures = new Map();
+function slim(x) {
+  return { ...x, places: x.places.map(p => {
+    if (!p.image || p.image.startsWith('img:')) return p;
+    let h = 0; for (let i = 0; i < p.image.length; i++) h = (h * 31 + p.image.charCodeAt(i)) | 0;
+    const key = `img:${p.image.length}:${h}`; pictures.set(key, p.image); return { ...p, image:key };
+  }) };
+}
+const expand = x => ({ ...x, places: x.places.map(p => p.image?.startsWith('img:') ? { ...p, image: pictures.get(p.image) } : p) });
+async function rpc(name, body) {
+  const headers = { 'Content-Type':'application/json', apikey: SUPA_KEY };
+  if (SUPA_KEY.startsWith('eyJ')) headers.Authorization = 'Bearer ' + SUPA_KEY;
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), 15000);
+  try {
+    const r = await fetch(`${SUPA_URL.replace(/\/+$/, '')}/rest/v1/rpc/${name}`, { method:'POST', headers, body: JSON.stringify(body), signal: stop.signal });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(j?.message || 'http ' + r.status);
+    return j;
+  } finally { clearTimeout(t); }
+}
+const typing = () => $('#dlg').open || $('#ask').open || document.querySelector('.sortable-chosen') || ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName) && $('#view').contains(document.activeElement);
+const refresh = () => { if (typing()) renderLater = true; else { renderLater = false; render(); } };
+const statusText = () => ({ ok:'✅ متزامن · ' + syncedAt, busy:'⏳ جاري المزامنة…', offline:'⚠️ ما قدرنا نوصل للمشاركة. شغلكم محفوظ هنا وبنحاول مرة ثانية. إذا استمرت، تأكدوا من النت، وإن المشروع في Supabase مو متوقف.', badcode:'⛔ الرمز السري غلط. اضغطوا «تغيير الرمز».' }[syncState] || '…');
+function setState(v) { syncState = v; const n = $('#syncStatus'); if (n) n.textContent = statusText(); }
+
+async function syncNow() {
+  if (!syncOn() || !link.code || broken) return;
+  if (syncing) { again = true; return; }
+  syncing = true; again = false;
+  if (!syncState) setState('busy');
+  try {
+    const code = link.code;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 4) throw new Error('busy');
+      const base = link.base;
+      const got = await rpc('trip_get', { p_code: code, p_since: base ? link.version : -1 });
+      if (code !== link.code) return;
+      const theirs = got.data === undefined ? base : slim(fullShared(got.data));
+      // إذا رجعت نسخة السيرفر للوراء (قاعدة جديدة) ندمج بدل ما نحذف
+      const from = base && got.version >= link.version ? base : null;
+      const mine = slim(sharedPart(data));
+      const merged = merge(from, mine, theirs);
+      let version = got.version;
+      if (!same(merged, theirs)) {
+        const saved = await rpc('trip_save', { p_code: code, p_version: version, p_data: expand(merged) });
+        if (!saved.ok) continue;
+        version = saved.version;
+      }
+      if (code !== link.code || link.base !== base) { again = true; return; }
+      // ما تغير على الجهاز أثناء الإرسال يبقى
+      const now = slim(sharedPart(data)), final = merge(mine, now, merged);
+      if (!same(final, now)) {
+        const privateLog = data.log.filter(l => l.private || /ميزانية|مصروف/.test(l.text));
+        const next = { ...data, ...expand(final), log: [...privateLog, ...final.log].sort((a, b) => b.at - a.at).slice(0, 15) };
+        delete next.mapLink;
+        localStorage.setItem(KEY, JSON.stringify(next)); data = next; renderLater = true;
+      }
+      link.base = merged; link.version = version; saveLink();
+      if (!same(final, merged)) again = true;
+      break;
+    }
+    syncedAt = new Date().toLocaleTimeString('ar-SA-u-ca-gregory', { hour:'2-digit', minute:'2-digit' });
+    setState('ok');
+    if (renderLater) refresh();
+  } catch (e) { setState(/bad_code/.test(e.message) ? 'badcode' : 'offline'); }
+  finally { syncing = false; if (again) scheduleSync(); }
+}
+function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 700); }
+function codeForm() {
+  form('الرمز السري للمشاركة', [['code','اكتبوا نفس الرمز اللي في Supabase','']], async v => {
+    try { await rpc('trip_get', { p_code: v.code, p_since: -1 }); }
+    catch (e) { notify(/bad_code/.test(e.message) ? 'الرمز غلط.' : 'ما قدرنا نتصل. تأكدوا من النت ومن إعداد Supabase.'); return false; }
+    link = { code: v.code, version:-1, base:null }; saveLink(); syncState = ''; setTimeout(() => { render(); syncNow(); });
+  });
+}
+function syncCard() {
+  if (!syncOn()) return null;
+  return el('div', { className:'card' }, el('h3', null, '🔗 المشاركة'),
+    link.code ? [el('p', { id:'syncStatus' }, statusText()),
+        el('div', { className:'row' }, btn('مزامنة الآن', () => { setState('busy'); syncNow(); }, { className:'red' }), btn('تغيير الرمز', codeForm))]
+      : [el('p', null, 'اربطوا هذا الجهاز عشان تصير بياناتكم مشتركة.'), el('div', { className:'row' }, btn('ربط المشاركة', codeForm, { className:'red' }))],
+    el('p', { className:'muted' }, 'كل شي مشترك، ما عدا الميزانية تبقى على جهاز صاحبها.'));
 }
 
 const TABS = { home:['الرئيسية',home], places:['الأماكن المميزة',places], maps:['الخرائط',() => [mapCard()]], plan:['الجدول',plan], budget:['الميزانية',budget], notes:['ملاحظات',notes] };
@@ -366,6 +497,12 @@ addEventListener('storage', e => { if (e.key === KEY) { read(); render(); } });
 read();
 try { const saved = localStorage.getItem(KEY + '-who'); if (PEOPLE.includes(saved)) me = saved; } catch {}
 render();
+addEventListener('online', syncNow);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
+setInterval(() => { if (!document.hidden) syncNow(); }, 20000);
+$('#view').addEventListener('focusout', () => setTimeout(() => { if (renderLater) refresh(); }, 300));
+['#dlg','#ask'].forEach(i => $(i).addEventListener('close', () => setTimeout(() => { if (renderLater) refresh(); })));
+syncNow();
 </script>
 </body>
 </html>
