@@ -310,31 +310,41 @@ const changeLists = (text, fn) => change(text, d => { d.mapLists = fn(mapLists(d
 function mapListForm(x) {
   form(x ? 'تعديل القائمة' : 'قائمة جديدة', [['title','اسم القائمة (مثل: مطاعم حلال)', x?.title], ['link','رابط القائمة من Google Maps (تقدر تضيفه بعدين)'.replace('تقدر تضيفه', 'تقدرون تضيفونه'), x?.link || '', 'url']], v => {
     if (v.link && !isMapsLink(v.link)) { notify('هذا مو رابط Google Maps. ' + 'انسخوا' + ' رابط المشاركة من القائمة.'); return false; }
-    return changeLists(`${x ? 'عدّل' : 'أضاف'} قائمة ${v.title}`, all => x ? all.map(l => l.id === x.id ? { ...l, ...v } : l) : [...all, { id:uid(), ...v }]);
+    return changeLists(`${x ? 'عدّل' : 'أضاف'} قائمة ${v.title}`, all => !x ? [...all, { id:uid(), ...v }]
+      : all.some(l => l.id === x.id) ? all.map(l => l.id === x.id ? { ...l, ...v } : l) : [...all, { id:x.id, ...v }]);
   });
 }
-// قوائم ثابتة تظهر لكل من يفتح الموقع؛ لإضافة قائمة للجميع أضف سطرًا هنا
+// قوائم أساسية تظهر لكل من يفتح الموقع. التعديل يُحفظ بنفس المعرّف، والحذف يُحفظ كعلامة deleted
 const FIXED_LISTS = [
-  { title:'Japan', link:'https://maps.app.goo.gl/RjopoAggcwLGsrpU9?g_st=i' },
-  { title:'فنادق طوكيو 🇯🇵', link:'https://maps.app.goo.gl/L4QYnJZLCCqUmr7o7?g_st=i' },
-  { title:'مطاعم حلال 🇯🇵', link:'https://maps.app.goo.gl/xxRqWgQRUgweJYAP6?g_st=i' },
-  { title:'تسوق 🇯🇵', link:'https://maps.app.goo.gl/ke5aHSXnXfDHP5xy8?g_st=i' },
-  { title:'كاميرات', link:'https://maps.app.goo.gl/NR4YWEWHxvuutikD6?g_st=i' },
-  { title:'FUJI', link:'https://maps.app.goo.gl/JX6Ao4SmY9Vg6eWz7?g_st=i' },
+  { id:'fx1', title:'Japan', link:'https://maps.app.goo.gl/RjopoAggcwLGsrpU9?g_st=i' },
+  { id:'fx2', title:'فنادق طوكيو 🇯🇵', link:'https://maps.app.goo.gl/L4QYnJZLCCqUmr7o7?g_st=i' },
+  { id:'fx3', title:'مطاعم حلال 🇯🇵', link:'https://maps.app.goo.gl/xxRqWgQRUgweJYAP6?g_st=i' },
+  { id:'fx4', title:'تسوق 🇯🇵', link:'https://maps.app.goo.gl/ke5aHSXnXfDHP5xy8?g_st=i' },
+  { id:'fx5', title:'كاميرات', link:'https://maps.app.goo.gl/NR4YWEWHxvuutikD6?g_st=i' },
+  { id:'fx6', title:'FUJI', link:'https://maps.app.goo.gl/JX6Ao4SmY9Vg6eWz7?g_st=i' },
 ];
 const linkKey = u => (u || '').split('?')[0];
-function mapCard() {
+function visibleLists() {
+  const stored = mapLists(data), isFixed = id => FIXED_LISTS.some(f => f.id === id);
+  const fixed = FIXED_LISTS.map(f => stored.find(l => l.id === f.id) || f).filter(l => !l.deleted);
   // ما نكرر قائمة سبق وأضيفت على الجهاز بنفس الرابط
-  const all = mapLists(data).filter(l => !FIXED_LISTS.some(f => linkKey(f.link) === linkKey(l.link)));
+  return [...fixed, ...stored.filter(l => !isFixed(l.id) && !fixed.some(f => l.link && linkKey(f.link) === linkKey(l.link)))];
+}
+function removeList(x) {
+  changeLists('حذف قائمة ' + x.title, all => {
+    // تنحذف معها أي نسخة مكررة بنفس الرابط حتى لا ترجع تظهر
+    const rest = all.filter(l => l.id !== x.id && !(x.link && linkKey(l.link) === linkKey(x.link) && !l.deleted));
+    return FIXED_LISTS.some(f => f.id === x.id) ? [...rest, { id:x.id, deleted:true }] : rest;
+  });
+}
+function mapCard() {
   return el('div', { className:'card' }, el('h3', null, '🗺️ خريطتنا في Google Maps'),
     el('div', { className:'row' }, btn('+ قائمة جديدة', () => mapListForm(), { className:'red' })),
-    FIXED_LISTS.map(l => el('div', { className:'maplist' }, el('b', { dir:'auto' }, l.title),
-      el('div', { className:'row' }, el('a', { className:'mapbtn', href:l.link, target:'_blank', rel:'noopener' }, 'فتح')))),
-    all.map(l => el('div', { className:'maplist' }, el('b', { dir:'auto' }, l.title),
+    visibleLists().map(l => el('div', { className:'maplist' }, el('b', { dir:'auto' }, l.title),
       el('div', { className:'row' },
         isMapsLink(l.link || '') ? el('a', { className:'mapbtn', href:l.link, target:'_blank', rel:'noopener' }, 'فتح') : btn('إضافة الرابط', () => mapListForm(l)),
         btn('تعديل', () => mapListForm(l)),
-        btn('حذف', () => ask(`حذف قائمة «${l.title}» من الموقع؟ قائمتها في Google Maps تبقى.`, 'احذفوا', () => changeLists('حذف قائمة ' + l.title, a => a.filter(i => i.id !== l.id))))))));
+        btn('حذف', () => ask(`حذف قائمة «${l.title}» من الموقع؟ قائمتها في Google Maps تبقى.`, 'احذفوا', () => removeList(l)))))));
 }
 function home() {
   const now = new Date(), left = data.start ? Math.round((Date.parse(data.start) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5) : null;
